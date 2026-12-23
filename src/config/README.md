@@ -50,6 +50,12 @@ callback_port = 53400
 # if the port is busy the number of attempts + increments to bind to a new port
 max_port_retries = 10
 
+[discord]
+# show what you are watching on your Discord profile
+enabled = false
+# your application ID from https://discord.com/developers/applications
+client_id = ""
+
 [player]
 disable_default_player = false
 always_complete_episode = false

@@ -583,6 +583,37 @@ pub struct MyListStatus {
     pub updated_at: String,
 }
 
+impl MyListStatus {
+    /// Applies one playback of `episode` to the list entry.
+    ///
+    /// `total` is 0 when the number of episodes is unknown.
+    pub fn record_playback(
+        &mut self,
+        episode: u32,
+        watched_to_end: bool,
+        total: u32,
+        finished_airing: bool,
+    ) {
+        // rewatching a completed show leaves it completed
+        if self.status == "completed" {
+            return;
+        }
+        self.status = "watching".into();
+        if !watched_to_end {
+            return;
+        }
+
+        let episode = if total > 0 { episode.min(total) } else { episode };
+        // never move the progress backwards
+        self.num_episodes_watched = self.num_episodes_watched.max(episode);
+
+        // for an airing show `total` may only be what has been released so far
+        if finished_airing && total > 0 && self.num_episodes_watched >= total {
+            self.status = "completed".into();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct StartSeason {
     #[serde(default)]
@@ -901,5 +932,53 @@ impl Storable for Anime {
 
     fn get_id(&self) -> Self::Id {
         self.id
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::MyListStatus;
+
+    fn entry(status: &str, watched: u32) -> MyListStatus {
+        MyListStatus {
+            status: status.into(),
+            num_episodes_watched: watched,
+            ..MyListStatus::default()
+        }
+    }
+
+    fn play(mut e: MyListStatus, ep: u32, end: bool, total: u32, finished: bool) -> (String, u32) {
+        e.record_playback(ep, end, total, finished);
+        (e.status, e.num_episodes_watched)
+    }
+
+    #[test]
+    fn replaying_an_earlier_episode_keeps_the_count() {
+        assert_eq!(play(entry("watching", 10), 1, true, 12, true), ("watching".into(), 10));
+    }
+
+    #[test]
+    fn finale_completes_a_finished_show() {
+        assert_eq!(play(entry("watching", 11), 12, true, 12, true), ("completed".into(), 12));
+    }
+
+    #[test]
+    fn latest_episode_of_an_airing_show_does_not_complete_it() {
+        assert_eq!(play(entry("watching", 4), 5, true, 5, false), ("watching".into(), 5));
+    }
+
+    #[test]
+    fn rewatch_stays_completed() {
+        assert_eq!(play(entry("completed", 12), 1, false, 12, true), ("completed".into(), 12));
+    }
+
+    #[test]
+    fn partial_watch_only_marks_watching() {
+        assert_eq!(play(entry("plan_to_watch", 0), 1, false, 12, true), ("watching".into(), 0));
+    }
+
+    #[test]
+    fn unknown_total_still_counts() {
+        assert_eq!(play(entry("watching", 2), 3, true, 0, false), ("watching".into(), 3));
     }
 }

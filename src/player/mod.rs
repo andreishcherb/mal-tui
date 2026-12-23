@@ -1,3 +1,4 @@
+mod discord;
 mod provider;
 mod video_player;
 
@@ -102,6 +103,8 @@ impl AnimePlayer {
                 episode,
             }
         } else {
+            // shown until mpv exits
+            let _presence = discord::Presence::start(anime, episode);
             self.video_player.play(loc, episode)?
         };
 

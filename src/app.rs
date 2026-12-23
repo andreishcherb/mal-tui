@@ -269,28 +269,23 @@ impl App {
             .play_anime(&anime, next_episode)
         {
             Ok(episode_details) => {
-                // update the status to now watching (in memory first)
+                // update the progress in memory first
                 self.shared_info
                     .anime_store
                     .update(anime.id, |anime_to_update| {
-                        anime_to_update.my_list_status.status = "watching".into();
+                        let finished_airing = anime_to_update.status == "finished";
+                        let total = anime_to_update.num_episodes;
+                        anime_to_update.my_list_status.record_playback(
+                            episode_details.episode,
+                            episode_details.is_completed,
+                            total,
+                            finished_airing,
+                        );
+                        if episode_details.is_completed {
+                            anime_to_update.my_list_status.updated_at =
+                                Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                        }
                     });
-
-                if episode_details.is_completed {
-                    // update the number of episodes watched 
-                    self.shared_info
-                        .anime_store
-                        .update(anime.id, |anime_to_update| {
-                            if anime_to_update.my_list_status.num_episodes_watched
-                                < anime_to_update.num_episodes
-                            {
-                                anime_to_update.my_list_status.num_episodes_watched += 1;
-                            } else {
-                                anime_to_update.my_list_status.status = "completed".into();
-                            }
-                            anime_to_update.my_list_status.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(); 
-                        });
-                }
 
                 // get the anime with the updated details from above
                 let updated = self.shared_info.anime_store.get(&anime.id)?;

@@ -41,3 +41,4 @@ pkce = "0.2.0"
 oauth2 = "5.0.0"
 # provider resolution + HLS relay, used as a library instead of spawning ani-cli
 ani-cli-rs = "0.12"
+discord-rich-presence = "1.2.0"

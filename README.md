@@ -80,6 +80,21 @@ Run with:
 * **Manga** — browse your manga list, search, and the rankings, track status, score and chapters read, and read chapters right in the terminal (pages come from MangaDex; the reader needs a terminal with image support, such as Ghostty or kitty), and read novels (light novels) from your own EPUB files
 * **Profile** — view your MAL profile info
 * **Episode Playback** — stream anime in `mpv` with automatic list update in MyAnimeList
+* **Discord Rich Presence** — show the anime and episode you are watching on your Discord profile (off by default, [setup](#discord-rich-presence))
+
+
+## Discord Rich Presence
+1. Create an application at <https://discord.com/developers/applications>. Its name is what Discord shows after "Watching", so `mal-tui` is a good choice.
+2. Copy its Application ID.
+3. Run `mal-tui -e` and add:
+
+```toml
+[discord]
+enabled = true
+client_id = "your application id"
+```
+
+The Discord desktop app has to be running on the same machine. Adult titles are never shown.
 
 
 ## Keybindings

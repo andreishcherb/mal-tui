@@ -1,9 +1,11 @@
+pub mod discord;
 pub mod logging;
 pub mod navigation;
 pub mod network;
 pub mod player;
 pub mod theme;
 
+use discord::Discord;
 use logging::Logging;
 use navigation::Navigation;
 use network::Network;
@@ -34,6 +36,9 @@ pub struct Config {
 
     #[serde(default = "Logging::default")]
     pub logging: Logging,
+
+    #[serde(default)]
+    pub discord: Discord,
 
     pub allow_nsfw: Option<bool>,
 
@@ -87,6 +92,7 @@ impl Config {
             player: Player::default(),
             theme: Theme::default(),
             logging: Logging::default(),
+            discord: Discord::default(),
             allow_nsfw: Some(true),
             prefer_romaji: Some(false),
             dub: Some(false),

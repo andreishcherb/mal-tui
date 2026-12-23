@@ -97,8 +97,9 @@ pub fn set_input_flags() -> std::io::Result<()> {
 
 pub fn restore_input_flags() -> std::io::Result<()> {
     // run both regardless of an early failure 
-    let popped = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    //let popped = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     let mouse = crossterm::execute!(std::io::stderr(), DisableMouseCapture);
 
-    popped.and(mouse)
+    //popped.and(mouse)
+    mouse
 }
