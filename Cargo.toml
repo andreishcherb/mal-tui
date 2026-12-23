@@ -33,7 +33,6 @@ toml = "0.9.7"
 shell-escape = "0.1.5"
 database = { path = "./deps/database" }
 rusqlite = { version = "0.37.0", features = ["bundled"] }
-openssl = { version = "0.10.78", features = ["vendored"] }
 base64 = "0.22.1"
 rand = "0.10.1"
 pkce = "0.2.0"

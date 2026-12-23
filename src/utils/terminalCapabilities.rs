@@ -84,13 +84,13 @@ pub fn set_input_flags() -> std::io::Result<()> {
         execute!(std::io::stderr(), EnableMouseCapture)?;
     }
 
-    execute!(
-        std::io::stdout(),
-            PushKeyboardEnhancementFlags(
-            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-            | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-        )
-    )?;
+    // execute!(
+    //     std::io::stdout(),
+    //         PushKeyboardEnhancementFlags(
+    //         KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+    //         | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+    //     )
+    // )?;
 
     Ok(())
 }
