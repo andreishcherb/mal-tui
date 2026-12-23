@@ -119,6 +119,45 @@ pub fn fetch_image(uri: String) -> Result<image::DynamicImage, String> {
     }
 }
 
+/// Downloads a file as it is, without decoding or caching it. Manga pages go through
+/// this: they are large, so the decoded-image cache of `fetch_image` would grow without
+/// end. Timeouts are retried a few times.
+pub fn fetch_bytes(uri: &str, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
+    let url = Url::parse(uri).map_err(|e| format!("Invalid URL: {}", e))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Unsupported URL scheme".to_string());
+    }
+    let agent = get_agent();
+
+    for _ in 0..MAX_RETRIES {
+        let mut request = agent.get(uri);
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        match request.call() {
+            Ok(mut response) => {
+                if !response.status().is_success() {
+                    return Err(http_error_message(&mut response));
+                }
+                let mut buffer = Vec::new();
+                response
+                    .body_mut()
+                    .as_reader()
+                    .read_to_end(&mut buffer)
+                    .map_err(|e| e.to_string())?;
+                return Ok(buffer);
+            }
+            Err(e) => {
+                let message = e.to_string().to_lowercase();
+                if !(message.contains("timeout") || message.contains("timed out")) {
+                    return Err(format!("Request failed: {}", e));
+                }
+            }
+        }
+    }
+    Err("The download kept timing out".to_string())
+}
+
 #[cached(size = 2000, result = true)]
 pub fn fetch_anime(
     identifier: Identifier,

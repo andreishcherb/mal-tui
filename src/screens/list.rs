@@ -256,6 +256,10 @@ impl ListScreen {
 }
 
 impl Screen for ListScreen {
+    fn captures_text(&self) -> bool {
+        self.focus == Focus::Search
+    }
+
     add_screen_caching!();
     // check_for_account!();
 

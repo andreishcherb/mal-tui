@@ -131,6 +131,10 @@ impl SearchScreen {
 }
 
 impl Screen for SearchScreen {
+    fn captures_text(&self) -> bool {
+        self.focus == Focus::Search
+    }
+
     add_screen_caching!();
 
     fn draw(&mut self, frame: &mut Frame) {

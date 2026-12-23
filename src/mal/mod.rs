@@ -1,5 +1,6 @@
 pub mod models;
 pub mod network;
+mod manga_api;
 mod oauth;
 
 use crate::config::Config;

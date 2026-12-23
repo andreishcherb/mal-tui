@@ -286,6 +286,10 @@ fn first_relation(anime: &Anime, rel_type: &str, visited: &HashSet<AnimeId>) -> 
 }
 
 impl Screen for RelatedScreen {
+    fn captures_text(&self) -> bool {
+        self.focus == Focus::Search
+    }
+
     add_screen_caching!();
 
     // entry point used by the "Related series" popup button: jump straight to a

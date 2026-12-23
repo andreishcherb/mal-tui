@@ -438,6 +438,26 @@ impl ImageManager {
         }
     }
 
+    /// Shows an image that was already downloaded and decoded by the caller, under `id`.
+    ///
+    /// The normal fetcher goes through the shared, size-2000 decoded-image cache, which suits
+    /// small covers but not full manga pages; those are fetched by the reader itself and
+    /// handed over here.
+    pub fn load_decoded(instance: &Arc<Mutex<Self>>, id: usize, image: image::DynamicImage) {
+        let picker = get_picker();
+        let mut manager = instance.lock().unwrap();
+        let Some(image_tx) = manager.image_tx.clone() else {
+            return;
+        };
+        let protocol = picker.new_resize_protocol(image);
+        manager.load_image(id, CustomThreadProtocol::new(id, image_tx, Some(protocol)));
+    }
+
+    /// Forgets an image to free its memory.
+    pub fn forget(instance: &Arc<Mutex<Self>>, id: usize) {
+        instance.lock().unwrap().remove_image(id);
+    }
+
     /// Registers a loaded image protocol with the ImageManager.
     ///
     /// This method is typically called internally when images are successfully
@@ -629,7 +649,8 @@ impl ImageManager {
                 }
             }
         } else {
-            send_error!("Image with ID {} not found", id);
+            // the image was removed while its resize was still on its way (a manga page
+            // that was flipped past quickly): nothing to update, and nothing to report
             false
         }
     }

@@ -2,6 +2,8 @@ mod app;
 mod config;
 mod handlers;
 mod mal;
+mod mangadex;
+mod novel;
 mod player;
 mod screens;
 mod utils;

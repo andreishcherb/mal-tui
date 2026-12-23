@@ -20,6 +20,15 @@ dub = false
 # provider = "anikoto2"
 # show subtitles, for both sub and dub (as long as the subtitles aren't embedded in the video)
 subtitles = true
+# language of the manga chapters you read (a MangaDex language code, e.g. "en", "es", "pt-br")
+manga_language = "en"
+# download smaller, compressed manga pages (faster on a slow connection, a bit less sharp)
+manga_data_saver = false
+# the folder with your EPUB files, to read novels (light novels) in the terminal.
+# Books are matched by series name, from the book's own metadata or its title/folder name.
+# novel_library = "~/Books/Light Novels"
+# how many columns wide the text of a novel is at most
+novel_width = 80
 
 [navigation]
 nav_up = ["Up", { Char = "k" }]
@@ -31,6 +40,8 @@ tab_next = ["Tab"]
 tab_prev = ["BackTab"]
 select = ["Enter", { Char = " " }]
 close = ["Esc", { Char = "q" }]
+# open the help overlay that lists these keybindings (not while typing in a search box)
+help = [{ Char = "?" }]
 enable_mouse_capture = true
 
 [network]

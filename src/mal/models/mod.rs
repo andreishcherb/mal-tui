@@ -1,4 +1,5 @@
 pub mod anime;
+pub mod manga;
 pub mod user;
 
 use serde::{Serialize, Deserialize};

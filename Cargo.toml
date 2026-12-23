@@ -34,6 +34,8 @@ shell-escape = "0.1.5"
 database = { path = "./deps/database" }
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 base64 = "0.22.1"
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+unicode-width = "0.2"
 rand = "0.10.1"
 pkce = "0.2.0"
 oauth2 = "5.0.0"

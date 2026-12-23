@@ -73,9 +73,11 @@ Run with:
 
 * **User Login** — authenticate with your MAL account
 * **Overview** — seasonal highlights at a glance
+* **Top** — MyAnimeList rankings (all, airing, upcoming, tv, ova, movie, special, popularity, favorite)
 * **Season List** — browse anime by season
 * **Anime Search** — quickly find shows
 * **Anime List** — check and update your MAL lists
+* **Manga** — browse your manga list, search, and the rankings, track status, score and chapters read, and read chapters right in the terminal (pages come from MangaDex; the reader needs a terminal with image support, such as Ghostty or kitty), and read novels (light novels) from your own EPUB files
 * **Profile** — view your MAL profile info
 * **Episode Playback** — stream anime in `mpv` with automatic list update in MyAnimeList
 
@@ -89,6 +91,10 @@ By default, the keybindings are:
 - `Ctrl + <key>` - Move to other parts of the same screen
 - `Enter` / `Space` - select anime or other item
 - `q` - Close popup
+- Manga details open in the same popup as anime: `Read` opens the reader, the other buttons mark the next volume, remove the manga from your list, or open its MAL page, and the dropdowns change status, score and chapters read
+- Manga reader: `→`/`l`/`Enter`/`Space` next page, `←`/`h`/`Backspace` previous page, `n`/`p` next/previous chapter, `r` retry a page that failed to load, `q` close. Reaching a chapter's last page marks it read on MAL
+- Novel reader (set `novel_library` in the config to the folder with your EPUB files; books are matched to your MAL entry by series name): `→`/`l`/`Enter`/`Space` next page, `←`/`h`/`Backspace` previous page, `↑`/`↓` scroll a line, `n`/`p` next/previous chapter, `[`/`]` previous/next volume, `t` table of contents, `q` close. Your place in each book is remembered, and reaching the end of a volume counts it as read on MAL. DRM-protected books can't be opened
+- `?` - Show all keybindings (reflects your config)
 - `Ctrl + c` - Quit application
 
 ## Disclaimer

@@ -7,6 +7,7 @@ use ratatui::layout::{Alignment, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 use std::thread::JoinHandle;
+use widgets::help;
 use widgets::navbar;
 use widgets::popup;
 use ratatui::Frame;
@@ -58,6 +59,8 @@ mod widgets;
 mod profile;
 mod launch;
 mod search;
+mod top;
+mod manga;
 mod login;
 mod info;
 mod list;
@@ -154,6 +157,8 @@ define_screens! {
     SETTINGS => "Settings" => settings::SettingsScreen,
     LOGIN => "Login" => login::LoginScreen,
     PROFILE => "Profile" => profile::ProfileScreen,
+    TOP => "Top" => top::TopScreen,
+    MANGA => "Manga" => manga::MangaScreen,
     SEASONS => "Seasons" => seasons::SeasonsScreen,
     SEARCH => "Search" => search::SearchScreen,
     LIST => "List" => list::ListScreen,
@@ -195,6 +200,15 @@ pub trait Screen {
     fn needs_accound(&self) -> bool {
         false
     }
+    // true while the screen is taking typed text (a search box has focus), so
+    // keys like "?" are typed into it instead of triggering global shortcuts
+    fn captures_text(&self) -> bool {
+        false
+    }
+    // true while a popup inside the screen is open: Tab then shouldn't switch screens
+    fn blocks_tab_navigation(&self) -> bool {
+        false
+    }
 
     //INFO: just create a backgground function that returns a JoinHandle and the screen will have
     //background functionality. Use apply update to pass updates to the rendering thread
@@ -212,6 +226,7 @@ pub struct ScreenManager {
     navbar: navbar::NavBar,
     overlay: popup::AnimePopup,
     error_overlay: popup::ErrorPopup,
+    help_popup: help::HelpPopup,
     current_screen: Box<dyn Screen>,
     screen_storage: HashMap<String, Box<dyn Screen>>,
     backgrounds: Vec<JoinHandle<()>>,
@@ -227,13 +242,16 @@ impl ScreenManager {
             // default screen is the launch screen
             navbar: navbar::NavBar::new()
                 .add_screen(OVERVIEW)
+                .add_screen(TOP)
                 .add_screen(SEASONS)
                 .add_screen(SEARCH)
                 .add_screen(LIST)
+                .add_screen(MANGA)
                 .add_screen(RELATED)
                 .add_screen(PROFILE),
             overlay: popup::AnimePopup::new(passable_info.clone()),
             error_overlay: popup::ErrorPopup::new(),
+            help_popup: help::HelpPopup::new(),
             current_screen: Box::new(launch::LaunchScreen::new(passable_info.clone())),
             screen_storage: HashMap::new(),
             backgrounds: Vec::new(),
@@ -264,6 +282,7 @@ impl ScreenManager {
             self.navbar.render(frame, nav_bar_area);
         }
         self.overlay.render(frame);
+        self.help_popup.render(frame);
         self.syncing_popup.render(frame);
         self.error_overlay.render(frame);
     }
@@ -319,8 +338,25 @@ impl ScreenManager {
                     return self.overlay.handle_keyboard(key_event);
                 }
 
+                if self.help_popup.is_open() {
+                    return self.help_popup.handle_keyboard(key_event);
+                }
+
+                // "?" opens the help, except where it would be typed text. Ctrl/Alt
+                // combinations are left alone; a held key (Repeat) doesn't reopen it.
+                if key_event.kind == crossterm::event::KeyEventKind::Press
+                    && !key_event
+                        .modifiers
+                        .intersects(crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT)
+                    && !self.current_screen.captures_text()
+                    && crate::config::Config::global().navigation.is_help(&key_event.code)
+                {
+                    self.help_popup.open();
+                    return None;
+                }
+
                 // global tab navigation: cycle between screens from anywhere
-                if self.current_screen.uses_navbar() {
+                if self.current_screen.uses_navbar() && !self.current_screen.blocks_tab_navigation() {
                     let nav = &crate::config::Config::global().navigation;
                     if nav.is_tab_next(&key_event.code) {
                         return self.navbar.cycle(true).map(Action::SwitchScreen);
@@ -352,6 +388,10 @@ impl ScreenManager {
 
                 if self.overlay.is_open() {
                     return self.overlay.handle_mouse(mouse_event);
+                }
+
+                if self.help_popup.is_open() {
+                    return self.help_popup.handle_mouse(mouse_event);
                 }
 
                 if self.navbar.is_selected() {

@@ -6,3 +6,7 @@ pub mod navigatable;
 pub mod printable;
 pub mod infobox;
 pub mod sync;
+pub mod help;
+pub mod mangapopup;
+pub mod mangareader;
+pub mod novelreader;

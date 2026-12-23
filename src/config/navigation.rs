@@ -42,6 +42,10 @@ fn def_close() -> Vec<KeyCode> {
     vec![KeyCode::Esc, KeyCode::Char('q')]
 }
 
+fn def_help() -> Vec<KeyCode> {
+    vec![KeyCode::Char('?')]
+}
+
 fn def_mouse_capture() -> bool {
     true
 }
@@ -75,6 +79,10 @@ pub struct Navigation {
     #[serde(default = "def_close")]
     pub close: Vec<KeyCode>,
 
+    // open the help overlay listing the keybindings
+    #[serde(default = "def_help")]
+    pub help: Vec<KeyCode>,
+
     // enable mouse capture in the terimnal for mouse navigation 
     #[serde(default = "def_mouse_capture")]
     pub enable_mouse_capture: bool,
@@ -91,6 +99,7 @@ impl Default for Navigation {
             tab_prev: def_tab_prev(),
             select: def_select(),
             close: def_close(),
+            help: def_help(),
             enable_mouse_capture: def_mouse_capture(),
         }
     }
@@ -129,5 +138,45 @@ impl Navigation {
     // if the close key is pressed
     pub fn is_close(&self, key: &KeyCode) -> bool {
         self.close.contains(key)
+    }
+
+    // if the help key is pressed
+    pub fn is_help(&self, key: &KeyCode) -> bool {
+        self.help.contains(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_without_a_help_key_still_loads_with_the_default() {
+        // what an existing user's config looks like: written before `help` existed
+        let nav: Navigation = toml::from_str(
+            r#"
+            nav_up = ["Up"]
+            close = ["Esc"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(nav.help, vec![KeyCode::Char('?')]);
+        assert!(nav.is_help(&KeyCode::Char('?')));
+        assert!(!nav.is_help(&KeyCode::Char('/')));
+        assert_eq!(nav.nav_up, vec![KeyCode::Up]);
+    }
+
+    #[test]
+    fn help_key_can_be_remapped_like_the_documented_example() {
+        let nav: Navigation = toml::from_str(r#"help = [{ Char = "h" }, { F = 1 }]"#).unwrap();
+        assert!(nav.is_help(&KeyCode::Char('h')));
+        assert!(nav.is_help(&KeyCode::F(1)));
+        assert!(!nav.is_help(&KeyCode::Char('?')));
+    }
+
+    #[test]
+    fn the_readme_example_parses() {
+        let nav: Navigation = toml::from_str(r#"help = [{ Char = "?" }]"#).unwrap();
+        assert_eq!(nav.help, Navigation::default().help);
     }
 }
