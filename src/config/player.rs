@@ -10,7 +10,7 @@ pub struct Player {
     #[serde(default)]
     pub always_complete_episode: bool,
 
-    /// Hook runs before ani-cli is launched
+    /// Hook runs before the episode is looked up
     /// Replaces: {title}, {episode}
     pub launching_hook: Option<String>,
 

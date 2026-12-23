@@ -2,11 +2,11 @@
 pkgname=mal
 pkgver=0.1.6
 pkgrel=1
-pkgdesc="A terminal client for MyAnimeList (integrated with ani-cli) written in rust"
+pkgdesc="A terminal client for MyAnimeList (streams through ani-cli-rs) written in rust"
 arch=('x86_64')
 url="https://github.com/swstl/mal-cli" 
 license=('MIT')
-depends=('glibc' 'mpv' 'ani-cli')
+depends=('glibc' 'mpv')
 makedepends=('rust' 'cargo')
 options=(!lto !debug)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

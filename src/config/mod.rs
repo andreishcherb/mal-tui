@@ -40,8 +40,12 @@ pub struct Config {
     /// Show titles in romaji (MAL's main title) instead of English.
     pub prefer_romaji: Option<bool>,
 
-    /// Play the dubbed version (passes --dub to ani-cli).
+    /// Play the dubbed version.
     pub dub: Option<bool>,
+
+    /// Where episodes come from: "anikoto2" (anikoto.cz, the default) or "anikoto"
+    /// (the legacy Anikoto API). The `ANI_CLI_RS_PROVIDER` environment variable overrides it.
+    pub provider: Option<String>,
 
     /// Show subtitles in mpv, for both sub and dub.
     pub subtitles: Option<bool>,
@@ -73,6 +77,7 @@ impl Config {
             allow_nsfw: Some(true),
             prefer_romaji: Some(false),
             dub: Some(false),
+            provider: None,
             subtitles: Some(true),
         }
     }

@@ -1,18 +1,16 @@
+mod provider;
 mod video_player;
-pub mod fzf;
-pub mod mpv;
 
 use crate::{mal::models::anime::Anime, player::video_player::VideoPlayer};
 use crate::config::Config;
 pub use self::video_player::PlayError;
 pub use self::video_player::PlayResult;
 
-use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// set by the -d / --dub cli flag, overrides the `dub` config for this run
 pub static DUB: AtomicBool = AtomicBool::new(false);
-use std::{process::{Command, Stdio}};
+use std::process::Command;
 use regex::Regex;
 use shell_escape::escape;
 
@@ -21,37 +19,10 @@ fn mpv_url(args: &[String]) -> &str {
     args.iter().rfind(|a| !a.starts_with("--")).map(|s| s.as_str()).unwrap_or("")
 }
 
-/// the value of `--key=` in ani-cli's mpv arguments
+/// the value of `--key=` in the mpv arguments ani-cli-rs hands over
 fn mpv_flag<'a>(args: Option<&'a [String]>, key: &str) -> Option<&'a str> {
     let prefix = format!("--{}=", key);
     args?.iter().find_map(|a| a.strip_prefix(prefix.as_str()))
-}
-
-/// Strip ANSI/terminal control sequences from a string so it renders cleanly
-/// in the TUI error box. ani-cli colours its output (e.g. `die` uses red),
-/// and those raw escape bytes otherwise break ratatui's width/wrapping.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => {
-                // CSI sequence: ESC '[' params... final-byte (0x40..=0x7e)
-                if chars.peek() == Some(&'[') {
-                    chars.next();
-                    while let Some(&p) = chars.peek() {
-                        chars.next();
-                        if ('\x40'..='\x7e').contains(&p) {
-                            break;
-                        }
-                    }
-                }
-            }
-            '\r' => {} // carriage returns reset the cursor; drop them
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 pub struct AnimePlayer {
@@ -77,17 +48,17 @@ impl std::fmt::Display for PlayError {
             } => {
                 write!(
                     f,
-                    "ani-cli replied:\nError: {}\nExit code: {}\nOutput: {}",
+                    "mpv replied:\nError: {}\nExit code: {}\nOutput: {}",
                     stderr, exit_code, stdout
                 )
             }
-            PlayError::NotFound(msg) => write!(f, "Can't seem to find ani-cli: \n{}", msg),
+            PlayError::NotFound(msg) => write!(f, "Can't find what's needed to play: \n{}", msg),
             PlayError::NoResults(msg) => write!(
                 f,
-                "ani-cli replied:\nError: {}\nthe anime might not be available yet",
+                "ani-cli-rs replied:\nError: {}\nthe anime might not be available yet",
                 msg
             ),
-            PlayError::Other(msg) => write!(f, "Error running ani-cli: \n{}", msg),
+            PlayError::Other(msg) => write!(f, "Error running ani-cli-rs: \n{}", msg),
         }
     }
 }
@@ -100,11 +71,6 @@ impl AnimePlayer {
     }
 
     pub fn play_anime(&self, anime: &Anime, episode: u32) -> Result<PlayResult, PlayError> {
-        for bin in ["ani-cli"] {
-            if !is_in_path(bin) {
-                return Err(PlayError::NotFound(format!("{} is not installed or not in PATH", bin)));
-            }
-        }
         // hook
         if let Some(hook) = Config::global().player.launching_hook.clone()
             && let Err(e) = self.run_command(&hook, anime, episode, None, None)
@@ -115,11 +81,13 @@ impl AnimePlayer {
         ratatui::restore();
 
 
-        let loc = self.extract_url(anime, episode).map_err(|e| PlayError::Other(e.to_string()))?;
+        // keep `resolved` alive until mpv is done, it holds the HLS relay the stream may go through
+        let resolved = self.resolve(anime, episode)?;
+        let loc = resolved.mpv_args.as_slice();
 
         // hook
         if let Some(hook) = Config::global().player.pre_playback_hook.clone()
-            && let Err(e) = self.run_command(&hook, anime, episode, Some(loc.as_slice()), None)
+            && let Err(e) = self.run_command(&hook, anime, episode, Some(loc), None)
         {
             eprintln!("Failed to run pre-playback hook: {}", e);
         };
@@ -134,12 +102,12 @@ impl AnimePlayer {
                 episode,
             }
         } else {
-            self.video_player.play(&loc, episode)?
+            self.video_player.play(loc, episode)?
         };
 
         // hook
         if let Some(hook) = Config::global().player.post_playback_hook.clone()
-            && let Err(e) = self.run_command(&hook, anime, episode, Some(loc.as_slice()), Some(&result))
+            && let Err(e) = self.run_command(&hook, anime, episode, Some(loc), Some(&result))
         {
             eprintln!("Failed to run post-playback hook: {}", e);
         };
@@ -159,96 +127,31 @@ impl AnimePlayer {
         Ok(result)
     }
 
-    pub fn extract_url(&self, anime: &Anime, episode: u32) -> Result<Vec<String>, PlayError> {
-        let exe = std::env::current_exe().map_err(|e| PlayError::Other(e.to_string()))?;
-        let shim_dir = std::env::temp_dir().join(format!("mal-tui-{}", std::process::id()));
-        std::fs::create_dir_all(&shim_dir).map_err(|e| PlayError::Other(e.to_string()))?;
-        for name in ["fzf", "mpv"] {
-            let link = shim_dir.join(name);
-            let _ = std::fs::remove_file(&link);
-            std::os::unix::fs::symlink(&exe, &link).map_err(|e| PlayError::Other(e.to_string()))?;
-        }
-        let new_path = format!("{}:{}", shim_dir.display(), std::env::var("PATH").unwrap_or_default());
+    /// Finds the episode through ani-cli-rs and returns the arguments mpv should be started with.
+    fn resolve(&self, anime: &Anime, episode: u32) -> Result<provider::Resolved, PlayError> {
+        // search by the main title first, the english one is the fallback. Results are
+        // compared against every title MAL has, since a catalog may use any of them.
+        let known = |title: &String| !title.is_empty() && !title.eq_ignore_ascii_case("n/a");
+        let mut queries = vec![anime.title.clone()];
+        queries.push(anime.alternative_titles.en.clone());
+        queries.retain(known);
+        queries.dedup();
 
-        let mut command = Command::new("ani-cli");
-        if DUB.load(Ordering::Relaxed) || Config::global().dub.unwrap_or(false) {
-            command.arg("--dub");
-        }
-        let mut child = command
-            .env("PATH", new_path)
-            .env("ANICLI_TARGET", &anime.title)
-            .arg("--no-detach")
-            .arg("--exit-after-play")
-            .arg("-e")
-            .arg(episode.to_string())
-            .arg(&anime.title)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| PlayError::NotFound(e.to_string()))?;
+        let mut candidates = queries.clone();
+        candidates.extend(anime.alternative_titles.synonyms.iter().filter(|t| known(t)).cloned());
+        candidates.push(anime.alternative_titles.ja.clone());
+        candidates.retain(known);
 
-        println!("spawned ani-cli with pid {}", child.id());
-
-        // Drain stderr on its own thread: prints ani-cli's progress/error
-        // output live and captures it so we can surface the real failure
-        // reason (ani-cli reports failures via `die` on stderr). Draining
-        // both pipes concurrently also avoids a deadlock if one fills up.
-        let child_stderr = child.stderr.take()
-            .ok_or_else(|| PlayError::Other("failed to capture ani-cli stderr".to_string()))?;
-        let stderr_handle = std::thread::spawn(move || {
-            let mut captured = String::new();
-            for line in BufReader::new(child_stderr).lines().map_while(Result::ok) {
-                eprintln!("{}", line);
-                captured.push_str(&line);
-                captured.push('\n');
-            }
-            captured
-        });
-
-        // Read stdout line-by-line so output appears live, while still
-        // capturing every line so we can find the marker afterwards.
-        let child_stdout = child.stdout.take()
-            .ok_or_else(|| PlayError::Other("failed to capture ani-cli stdout".to_string()))?;
-        let mut lines = Vec::new();
-        for line in BufReader::new(child_stdout).lines() {
-            let line = line.map_err(|e| PlayError::Other(e.to_string()))?;
-            // Don't echo the internal marker line to the user.
-            if !line.contains("__MAL_MPV__") {
-                println!("{}", line);
-            }
-            lines.push(line);
-        }
-
-        let status = child.wait().map_err(|e| PlayError::Other(e.to_string()))?;
-        let stderr = stderr_handle.join().unwrap_or_default();
-
-        let marker = lines
-            .iter()
-            .find(|l| l.contains("__MAL_MPV__"))
-            .ok_or_else(|| {
-                // ani-cli reports the failure reason via `die` on its last
-                // stderr line; earlier lines are just progress noise.
-                let clean = strip_ansi(&stderr);
-                let reason = clean
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("ani-cli gave no reason");
-                PlayError::Other(format!(
-                    "ani-cli exited with {} before returning a video:\n{}",
-                    status,
-                    reason.trim()
-                ))
-            })?;
-
-        // skip the marker token, the rest is exactly what ani-cli passed to mpv
-        let mpv_args: Vec<String> = marker.split('\t').skip(1).map(|s| s.to_string()).collect();
-
-        if mpv_url(&mpv_args).is_empty() {
-            return Err(PlayError::Other("ani-cli did not return a URL".to_string()));
-        }
-
-        Ok(mpv_args)
+        provider::resolve(provider::Request {
+            queries,
+            candidates,
+            episode,
+            dub: DUB.load(Ordering::Relaxed) || Config::global().dub.unwrap_or(false),
+            allow_adult: provider::allow_adult(),
+            provider: provider::configured_provider(),
+            quality: provider::quality(),
+            ignore_host_lists: provider::ignore_host_lists(),
+        })
     }
 
     fn run_command(
@@ -259,7 +162,7 @@ impl AnimePlayer {
         mpv_args: Option<&[String]>,
         result: Option<&PlayResult>,
     ) -> Result<(), String> {
-        // any other {key} is the value of --key= in ani-cli's mpv arguments. a key that
+        // any other {key} is the value of --key= in the mpv arguments from ani-cli-rs. a key that
         // isn't there stays as written, it may be shell syntax like awk's {print}
         let key_regex = Regex::new(r"\{([a-z0-9_-]+)\}").unwrap();
         let cmd = key_regex.replace_all(command, |caps: &regex::Captures| {
@@ -301,9 +204,4 @@ impl AnimePlayer {
 
         Ok(())
     }
-}
-
-fn is_in_path(name: &str) -> bool {
-    let Ok(path) = std::env::var("PATH") else { return false; };
-    path.split(':').any(|dir| std::path::Path::new(dir).join(name).is_file())
 }
