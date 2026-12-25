@@ -1,3 +1,6 @@
+mod anilist;
+mod anilist_live;
+mod anilist_sync;
 mod app;
 mod config;
 mod handlers;
@@ -6,6 +9,7 @@ mod mangadex;
 mod novel;
 mod player;
 mod screens;
+mod trailer;
 mod utils;
 
 use crate::app::App;
@@ -27,6 +31,18 @@ fn parse_cli() -> bool {
             "-c" | "--config-path" => {
                 return true;
             }
+            "--anilist-login" => {
+                if let Err(e) = anilist_sync::login() {
+                    eprintln!("{e}");
+                }
+                return true;
+            }
+            "--anilist-logout" => {
+                if let Err(e) = anilist_sync::logout() {
+                    eprintln!("{e}");
+                }
+                return true;
+            }
             "-d" | "--dub" => {
                 player::DUB.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -38,6 +54,8 @@ fn parse_cli() -> bool {
                 println!("  -v, --version    Show version information");
                 println!("  -e, --edit       Edit the configuration file");
                 println!("  -d, --dub        Play the dubbed version");
+                println!("  --anilist-login  Copy list changes to your AniList account");
+                println!("  --anilist-logout Stop copying list changes to AniList");
                 return true;
             }
             _ => {}
@@ -70,6 +88,7 @@ async fn main() -> Result<()> {
     // start the app
     let mut app = App::new(terminal);
     app.run()?;
+    anilist_sync::finish(std::time::Duration::from_secs(5));
 
     Ok(())
 }

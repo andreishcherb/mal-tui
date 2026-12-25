@@ -1,11 +1,13 @@
 mod discord;
 mod provider;
+mod resume;
 mod video_player;
 
 use crate::{mal::models::anime::Anime, player::video_player::VideoPlayer};
 use crate::config::Config;
 pub use self::video_player::PlayError;
 pub use self::video_player::PlayResult;
+pub use self::resume::{StartAt, resume_point};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -71,7 +73,7 @@ impl AnimePlayer {
         }
     }
 
-    pub fn play_anime(&self, anime: &Anime, episode: u32) -> Result<PlayResult, PlayError> {
+    pub fn play_anime(&self, anime: &Anime, episode: u32, start: StartAt) -> Result<PlayResult, PlayError> {
         // hook
         if let Some(hook) = Config::global().player.launching_hook.clone()
             && let Err(e) = self.run_command(&hook, anime, episode, None, None)
@@ -84,7 +86,9 @@ impl AnimePlayer {
 
         // keep `resolved` alive until mpv is done, it holds the HLS relay the stream may go through
         let resolved = self.resolve(anime, episode)?;
-        let loc = resolved.mpv_args.as_slice();
+        // options go in front, the stream URL has to stay last
+        let args: Vec<String> = start.mpv_args().into_iter().chain(resolved.mpv_args.iter().cloned()).collect();
+        let loc = args.as_slice();
 
         // hook
         if let Some(hook) = Config::global().player.pre_playback_hook.clone()

@@ -15,13 +15,14 @@ use std::{
 };
 
 use crate::{
+    anilist,
     app::Event,
     config::{
         Config,
         navigation::{NavDirection, Navigation},
     },
     mal::{models::manga::Manga, network::fetch_bytes},
-    mangadex::{self, Chapter},
+    mangadex::{self, Chapter, Listing, OfficialLink},
     screens::{BackgroundUpdate, widgets::help::key_name},
     utils::{
         imageManager::{HasDisplayableImage, ImageManager},
@@ -50,7 +51,7 @@ static NEXT_PAGE_ID: AtomicUsize = AtomicUsize::new(1);
 /// that the answer to something the reader has moved on from is thrown away.
 #[derive(Debug, Clone)]
 pub enum ReaderUpdate {
-    Chapters { generation: u64, chapters: Vec<Chapter> },
+    Chapters { generation: u64, listing: Listing },
     Pages { generation: u64, urls: Vec<String> },
     Failed { generation: u64, message: String },
 }
@@ -137,6 +138,9 @@ pub struct MangaReader {
     // arriving from the next chapter, go to the end of this one
     to_last_page: bool,
     note: Option<String>,
+    // where to read officially, and how a link gets opened
+    links: Vec<OfficialLink>,
+    open_url: fn(&str) -> Result<(), String>,
 
     image_manager: Arc<Mutex<ImageManager>>,
     states: Arc<Mutex<PageStates>>,
@@ -189,6 +193,8 @@ impl MangaReader {
             marked: false,
             to_last_page: false,
             note: None,
+            links: Vec::new(),
+            open_url: |url| open::that_detached(url).map_err(|e| e.to_string()),
             image_manager: Arc::new(Mutex::new(ImageManager::new())),
             states: Arc::new(Mutex::new(PageStates::default())),
             update_id: update_id.to_string(),
@@ -230,6 +236,7 @@ impl MangaReader {
         self.start_threads();
         self.reset_pages();
         self.chapters.clear();
+        self.links.clear();
         self.note = None;
         let read = manga.my_list_status.as_ref().map(|s| s.num_chapters_read).unwrap_or(0);
         self.start = (read, manga.num_chapters > 0 && read >= manga.num_chapters);
@@ -255,6 +262,7 @@ impl MangaReader {
         self.new_generation(); // whatever is still on its way is not wanted any more
         self.reset_pages();
         self.chapters.clear();
+        self.links.clear();
         self.note = None;
     }
 
@@ -299,10 +307,10 @@ impl MangaReader {
                             if current.load(Ordering::SeqCst) != generation {
                                 continue;
                             }
-                            match mangadex::find_manga(&titles, mal_id, nsfw)
-                                .and_then(|id| mangadex::chapters(&id, &language, nsfw))
-                            {
-                                Ok(chapters) => ReaderUpdate::Chapters { generation, chapters },
+                            let listing = mangadex::find_manga(&titles, mal_id, nsfw)
+                                .and_then(|found| mangadex::listing(found, &language, nsfw));
+                            match anilist::fill_in(listing, || anilist::official_links(mal_id)) {
+                                Ok(listing) => ReaderUpdate::Chapters { generation, listing },
                                 Err(message) => ReaderUpdate::Failed { generation, message },
                             }
                         }
@@ -447,15 +455,30 @@ impl MangaReader {
                 self.fail(message);
                 None
             }
-            ReaderUpdate::Chapters { chapters, .. } => {
+            ReaderUpdate::Chapters { listing, .. } => {
+                let (read, restart) = self.start;
+                self.links = mangadex::official_links(&listing, if restart { 0 } else { read });
+                let chapters = listing.chapters;
                 if chapters.is_empty() {
-                    let message = format!("MangaDex has no {} chapters of this manga to read", self.language);
+                    let mut message = listing.problem.unwrap_or_else(|| {
+                        format!("MangaDex has no {} chapters of this manga to read", self.language)
+                    });
+                    if !self.links.is_empty() {
+                        message.push_str("\nRead officially (press a number to open in your browser):");
+                        for (i, link) in self.links.iter().enumerate() {
+                            message.push_str(&format!("\n{}. {}", i + 1, link.label));
+                        }
+                    }
                     self.fail(message);
                     return None;
                 }
                 self.chapters = chapters;
-                let (read, restart) = self.start;
                 let index = mangadex::start_index(&self.chapters, read, restart);
+                // still readable, but say so when the chapter that comes next isn't there
+                let next = read + 1;
+                if !restart && !self.links.is_empty() && !self.chapters.iter().any(|c| c.read_up_to() == next) {
+                    self.note = Some(format!("Chapter {next} isn't on MangaDex · o read officially"));
+                }
                 self.load_chapter(index, false);
                 None
             }
@@ -526,14 +549,24 @@ impl MangaReader {
             self.close();
             return None;
         }
+        if matches!(self.stage, Stage::Failed(_)) {
+            if let KeyCode::Char(c @ '1'..='9') = key_event.code {
+                self.open_link(c as usize - '1' as usize);
+            }
+            return None;
+        }
         if self.stage != Stage::Reading {
-            return None; // still loading, or failed: closing is all that can be done
+            return None; // still loading: closing is all that can be done
         }
         match key_event.code {
             KeyCode::Char('n') => return self.next_chapter(),
             KeyCode::Char('p') => return self.previous_chapter(),
             KeyCode::Char('r') => {
                 self.retry_page();
+                return None;
+            }
+            KeyCode::Char('o') => {
+                self.open_link(0);
                 return None;
             }
             KeyCode::Backspace => return self.previous_page(),
@@ -547,6 +580,16 @@ impl MangaReader {
             NavDirection::Left | NavDirection::Up => self.previous_page(),
             _ => None,
         }
+    }
+
+    fn open_link(&mut self, index: usize) {
+        let Some(link) = self.links.get(index) else {
+            return;
+        };
+        self.note = Some(match (self.open_url)(&link.url) {
+            Ok(()) => format!("Opened {}", link.label),
+            Err(e) => format!("Couldn't open {}: {e}", link.url),
+        });
     }
 
     pub fn handle_mouse(&mut self, mouse_event: MouseEvent) -> Option<ReaderEvent> {
@@ -585,7 +628,10 @@ impl MangaReader {
         let nav = &Config::global().navigation;
         let close = nav.close.first().map(key_name).unwrap_or_default();
         match self.stage {
-            Stage::Reading => format!("←/→ page · n/p chapter · r retry page · {close} close"),
+            Stage::Reading => {
+                let official = if self.links.is_empty() { "" } else { " · o official" };
+                format!("←/→ page · n/p chapter · r retry page{official} · {close} close")
+            }
             _ => format!("{close} close"),
         }
     }
@@ -645,10 +691,14 @@ impl MangaReader {
     fn render_message(&self, frame: &mut Frame, area: Rect, message: &str, color: ratatui::style::Color) {
         let [_, middle, _] = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Fill(1), Constraint::Length(3), Constraint::Fill(1)])
+            .constraints([
+                Constraint::Fill(1),
+                Constraint::Length(3.max(message.lines().count() as u16 + 2)),
+                Constraint::Fill(1),
+            ])
             .areas(area);
         frame.render_widget(
-            Paragraph::new(Line::from(message.to_string()))
+            Paragraph::new(message.lines().map(|l| Line::from(l.to_string())).collect::<Vec<_>>())
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true })
                 .style(Style::default().fg(color)),
@@ -703,6 +753,37 @@ mod tests {
         }
     }
 
+    fn listed(chapters: Vec<Chapter>) -> Listing {
+        Listing { chapters, ..Listing::default() }
+    }
+
+    fn official() -> Listing {
+        let link = OfficialLink { label: "Official".into(), url: "https://example.com/x".into() };
+        Listing { links: vec![link], ..Listing::default() }
+    }
+
+    #[test]
+    fn with_nothing_to_read_the_official_links_are_offered() {
+        let mut h = harness();
+        h.reader.open_url = |_| Ok(());
+        h.reader.open_with(&manga(0, 0), "Berserk".into(), vec![], "en".into(), false, false);
+        let g = generation(&h);
+        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, listing: official() });
+        assert!(matches!(&h.reader.stage, Stage::Failed(m) if m.contains("1. Official")));
+        press(&mut h, KeyCode::Char('1'));
+        assert_eq!(h.reader.note.as_deref(), Some("Opened Official"));
+    }
+
+    #[test]
+    fn a_missing_next_chapter_is_pointed_out() {
+        let mut h = harness();
+        h.reader.open_with(&manga(5, 0), "Berserk".into(), vec![], "en".into(), false, false);
+        let g = generation(&h);
+        let listing = Listing { chapters: vec![chapter("c1", 1.0)], ..official() };
+        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, listing });
+        assert!(h.reader.note.as_deref().is_some_and(|n| n.starts_with("Chapter 6 isn't")));
+    }
+
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -730,7 +811,7 @@ mod tests {
         let g = generation(&h);
         h.reader.apply_update(ReaderUpdate::Chapters {
             generation: g,
-            chapters: vec![chapter("c1", 1.0), chapter("c2", 2.0), chapter("c3", 3.0)],
+            listing: listed(vec![chapter("c1", 1.0), chapter("c2", 2.0), chapter("c3", 3.0)]),
         });
         let g = generation(&h);
         h.reader.apply_update(ReaderUpdate::Pages { generation: g, urls: urls(pages) });
@@ -760,7 +841,7 @@ mod tests {
         let g = generation(&h);
         h.reader.apply_update(ReaderUpdate::Chapters {
             generation: g,
-            chapters: vec![chapter("c1", 1.0), chapter("c2", 2.0), chapter("c3", 3.0)],
+            listing: listed(vec![chapter("c1", 1.0), chapter("c2", 2.0), chapter("c3", 3.0)]),
         });
         match h.commands.try_recv().unwrap() {
             Command::Pages { chapter_id, .. } => assert_eq!(chapter_id, "c2", "chapter 1 is read, so chapter 2"),
@@ -770,7 +851,7 @@ mod tests {
         let mut h = harness();
         h.reader.open_with(&manga(3, 3), "Berserk".into(), vec![], "en".into(), false, false);
         let g = generation(&h);
-        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, chapters: vec![chapter("c1", 1.0), chapter("c2", 2.0), chapter("c3", 3.0)] });
+        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, listing: listed(vec![chapter("c1", 1.0), chapter("c2", 2.0), chapter("c3", 3.0)]), });
         let _ = h.commands.try_recv();
         match h.commands.try_recv().unwrap() {
             Command::Pages { chapter_id, .. } => assert_eq!(chapter_id, "c1"),
@@ -783,7 +864,7 @@ mod tests {
         let mut h = harness();
         h.reader.open_with(&manga(0, 0), "Berserk".into(), vec![], "pt-br".into(), false, false);
         let g = generation(&h);
-        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, chapters: vec![] });
+        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, listing: listed(vec![]) });
         match &h.reader.stage {
             Stage::Failed(message) => assert!(message.contains("pt-br"), "{message}"),
             other => panic!("{other:?}"),
@@ -797,7 +878,7 @@ mod tests {
         let stale = generation(&h);
         h.reader.close();
         h.reader.open_with(&manga(0, 0), "Berserk".into(), vec![], "en".into(), false, false);
-        h.reader.apply_update(ReaderUpdate::Chapters { generation: stale, chapters: vec![chapter("c1", 1.0)] });
+        h.reader.apply_update(ReaderUpdate::Chapters { generation: stale, listing: listed(vec![chapter("c1", 1.0)]), });
         assert!(matches!(h.reader.stage, Stage::Loading(_)), "the old answer changed nothing");
         // and nothing arriving after closing reopens it
         let g = generation(&h);
@@ -855,7 +936,7 @@ mod tests {
         let mut h = harness();
         h.reader.open_with(&manga(0, 0), "Berserk".into(), vec![], "en".into(), false, false);
         let g = generation(&h);
-        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, chapters: vec![chapter("c1", 1.0)] });
+        h.reader.apply_update(ReaderUpdate::Chapters { generation: g, listing: listed(vec![chapter("c1", 1.0)]), });
         let g = generation(&h);
         assert_eq!(h.reader.apply_update(ReaderUpdate::Pages { generation: g, urls: urls(1) }), Some(ReaderEvent::MarkRead(1)));
     }

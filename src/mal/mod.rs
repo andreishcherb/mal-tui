@@ -432,7 +432,12 @@ impl MalClient {
         element: T,
     ) -> Result<(usize, T::Response), Box<dyn std::error::Error + 'static>> {
         if !Self::user_is_logged_in() {
-            return element.update_local(&self.local_db);
+            let changed = element.clone();
+            let result = element.update_local(&self.local_db);
+            if result.is_ok() {
+                changed.mirror();
+            }
+            return result;
         };
 
         let token = self
@@ -461,7 +466,10 @@ impl MalClient {
                 element.get_id()
             ),
         ) {
-            Ok(remote) => Ok(remote),
+            Ok(remote) => {
+                element.mirror();
+                Ok(remote)
+            }
             Err(e) => {
                 send_error!("Failed to sync update to MAL: {}", e);
                 local_result

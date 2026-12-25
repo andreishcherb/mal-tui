@@ -80,7 +80,22 @@ Run with:
 * **Manga** — browse your manga list, search, and the rankings, track status, score and chapters read, and read chapters right in the terminal (pages come from MangaDex; the reader needs a terminal with image support, such as Ghostty or kitty), and read novels (light novels) from your own EPUB files
 * **Profile** — view your MAL profile info
 * **Episode Playback** — stream anime in `mpv` with automatic list update in MyAnimeList
+* **Airing Countdowns** — see when the next episode airs, from AniList
+* **Recommendations** — press `r` on the synopsis in the anime popup (AniList)
+* **Resume Playback** — an unfinished episode continues where you left it ("Play from start" begins again)
 * **Discord Rich Presence** — show the anime and episode you are watching on your Discord profile (off by default, [setup](#discord-rich-presence))
+
+
+## AniList List Sync
+Run `mal-tui --anilist-login` to copy status, progress and score from MAL to AniList. It goes one way only. `--anilist-logout` turns it off.
+
+
+## Characters
+Press `c` in the anime popup for the characters and their voice actors, with portraits (from AniList). `v` switches between Japanese and English voices.
+
+
+## Trailers
+Press `t` in the anime popup to watch the trailer. It plays in `mpv`, which needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) for this, and opens in the browser otherwise.
 
 
 ## Discord Rich Presence

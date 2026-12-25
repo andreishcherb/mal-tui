@@ -10,6 +10,7 @@ use ratatui::{
 };
 
 use crate::{
+    anilist_live,
     config::Config,
     mal::models::anime::Anime,
     utils::{
@@ -90,7 +91,9 @@ impl AnimeBox {
             anime.mean, anime.media_type, anime.num_episodes, anime.status, season
         );
 
-        let airing_text = if anime.start_date == anime.end_date {
+        let airing_text = if let Some((episode, when)) = anilist_live::countdown(anime.id, &anime.status) {
+            format!("EP {episode}\n{when}")
+        } else if anime.start_date == anime.end_date {
             format_date_short(&anime.start_date).to_string()
         } else {
             format!(

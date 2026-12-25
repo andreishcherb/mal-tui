@@ -13,6 +13,7 @@ use crate::utils::terminalCapabilities::restore_input_flags;
 use crate::player;
 
 use database::DatabaseManager;
+use crate::anilist_live;
 use chrono::DateTime;
 use chrono::Local;
 use chrono::Utc;
@@ -41,6 +42,8 @@ pub enum Action {
     SwitchScreen(&'static str),
     ShowOverlay(AnimeId),
     ShowRelated(AnimeId),
+    /// fetch an anime by its MAL id, then open its popup
+    ShowRecommended(AnimeId),
     NavbarSelect(bool),
     ShowError(String),
     SyncAnimes(Vec<(bool, Anime)>),
@@ -67,6 +70,7 @@ pub enum Event {
     StorageUpdate(AnimeId, Box<dyn FnOnce(&mut Anime) + Send>),
     ShowError(String),
     Rerender,
+    ShowAnime(Box<Anime>),
 }
 
 impl std::fmt::Debug for Event {
@@ -134,6 +138,7 @@ impl App {
         let db_manager =
             DatabaseManager::new(db_path).expect("Failed to initialize database manager");
         let mal_client = Arc::new(MalClient::new(db_manager.clone()));
+        anilist_live::start(sx.clone());
         let universal_info = ExtraInfo {
             app_sx: sx.clone(),
             mal_client: mal_client.clone(),
@@ -205,6 +210,11 @@ impl App {
                             });
                         self.screen_manager.refresh();
                     }
+                    Event::ShowAnime(anime) => {
+                        let id = anime.id;
+                        self.shared_info.anime_store.add(*anime);
+                        self.screen_manager.toggle_overlay(id);
+                    }
                     Event::ShowError(message) => {
                         self.screen_manager.show_error(message);
                     }
@@ -260,13 +270,28 @@ impl App {
             episode
         };
 
+        // an explicitly chosen episode is "Play from start"; otherwise carry on where it was left
+        let start = if episode != 0 {
+            player::StartAt::Beginning
+        } else if Config::global().player.disable_resume {
+            player::StartAt::Unspecified
+        } else {
+            // no table yet just means nothing has been watched
+            let history = self
+                .shared_info
+                .local_db
+                .get::<WatchHistory>(Some(&format!("anime_id = {}", anime.id)))
+                .unwrap_or_default();
+            player::resume_point(&history, anime.id, next_episode)
+        };
+
         if let Err(e) = restore_input_flags() {
             self.screen_manager.show_error(format!("Failed to disable terminal modes: {e}"));
         }
 
         match self
             .anime_player
-            .play_anime(&anime, next_episode)
+            .play_anime(&anime, next_episode, start)
         {
             Ok(episode_details) => {
                 // update the progress in memory first
@@ -295,6 +320,9 @@ impl App {
                     self.shared_info
                         .mal_client
                         .update_user_list_async((*updated).clone());
+                } else {
+                    // no MAL account to update, but AniList may still be connected
+                    crate::mal::network::Update::mirror(&*updated);
                 }
                 self.screen_manager.refresh();
                 self.log_watched_info(&updated, episode_details);
@@ -337,6 +365,16 @@ impl App {
                 }
                 Action::NavbarSelect(selected) => {
                     self.screen_manager.toggle_navbar(selected);
+                }
+                Action::ShowRecommended(anime_id) => {
+                    let client = self.mal_client.clone();
+                    let app = self.sx.clone();
+                    std::thread::spawn(move || {
+                        // a failure is reported by the fetch itself
+                        if let Some(anime) = client.get_anime_by_id(anime_id as u64) {
+                            app.send(Event::ShowAnime(Box::new(anime))).ok();
+                        }
+                    });
                 }
                 Action::PlayAnime(anime_id) => {
                     self.play_anime(anime_id, 0);

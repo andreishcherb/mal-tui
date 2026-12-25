@@ -45,6 +45,74 @@ impl Chapter {
     }
 }
 
+/// Somewhere to read a manga officially, to be opened in a browser.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfficialLink {
+    /// what it is and which site it leads to
+    pub label: String,
+    pub url: String,
+}
+
+/// What MangaDex knows about one manga in one language.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Listing {
+    /// the chapters that can be read here
+    pub chapters: Vec<Chapter>,
+    /// chapters hosted by an official service: number and address
+    pub external: Vec<(Option<f32>, String)>,
+    /// the manga's own official pages
+    pub links: Vec<OfficialLink>,
+    /// why MangaDex has nothing, when only links could be found elsewhere
+    pub problem: Option<String>,
+}
+
+/// A manga found by `find_manga`.
+pub struct Found {
+    pub id: String,
+    pub links: Vec<OfficialLink>,
+}
+
+// The addresses are user-edited data, so only web pages are ever handed to the system.
+pub fn web_link(what: &str, url: &str) -> Option<OfficialLink> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.trim_start_matches("www.").to_string();
+    Some(OfficialLink { label: format!("{what} on {host}"), url: parsed.to_string() })
+}
+
+fn manga_links(links: Option<&HashMap<String, String>>) -> Vec<OfficialLink> {
+    [("engtl", "Official English release"), ("raw", "Original release")]
+        .iter()
+        .filter_map(|(key, what)| web_link(what, links?.get(*key)?))
+        .collect()
+}
+
+fn external_chapters(items: &[FeedItem]) -> Vec<(Option<f32>, String)> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let a = &item.attributes;
+            let number = a.chapter.as_deref().and_then(|c| c.trim().parse::<f32>().ok());
+            Some((number, a.external_url.clone()?))
+        })
+        .collect()
+}
+
+/// The links worth offering, best first: the official page of the next unread chapter,
+/// then the manga's own official pages.
+pub fn official_links(listing: &Listing, chapters_read: u32) -> Vec<OfficialLink> {
+    let next = listing
+        .external
+        .iter()
+        .filter_map(|(number, url)| number.filter(|n| *n > chapters_read as f32).map(|n| (n, url)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .and_then(|(n, url)| web_link(&format!("Chapter {n}"), url));
+    // no more than can be picked with a number key
+    next.into_iter().chain(listing.links.iter().cloned()).take(9).collect()
+}
+
 // ---------- what MangaDex sends ----------
 
 #[derive(Debug, Default, Deserialize)]
@@ -237,7 +305,7 @@ fn get<T: serde::de::DeserializeOwned + std::fmt::Debug>(
 
 /// The MangaDex id of a MAL manga. Tries the titles in turn, since MangaDex's search
 /// matches MAL's romaji title only some of the time.
-pub fn find_manga(titles: &[String], mal_id: usize, nsfw: bool) -> Result<String, String> {
+pub fn find_manga(titles: &[String], mal_id: usize, nsfw: bool) -> Result<Found, String> {
     let mut tried: Vec<String> = Vec::new();
     let mut last_error = None;
     for title in titles {
@@ -258,7 +326,9 @@ pub fn find_manga(titles: &[String], mal_id: usize, nsfw: bool) -> Result<String
         match get::<SearchResponse>("/manga", parameters) {
             Ok(response) => {
                 if let Some(id) = pick_manga(&response.data, mal_id, titles) {
-                    return Ok(id);
+                    let links = response.data.iter().find(|item| item.id == id);
+                    let links = manga_links(links.and_then(|item| item.attributes.links.as_ref()));
+                    return Ok(Found { id, links });
                 }
             }
             Err(e) => last_error = Some(e),
@@ -270,8 +340,9 @@ pub fn find_manga(titles: &[String], mal_id: usize, nsfw: bool) -> Result<String
     }
 }
 
-/// Every readable chapter of a MangaDex manga in one language.
-pub fn chapters(manga_id: &str, language: &str, nsfw: bool) -> Result<Vec<Chapter>, String> {
+/// The chapters of a MangaDex manga in one language, readable and external.
+pub fn listing(found: Found, language: &str, nsfw: bool) -> Result<Listing, String> {
+    let manga_id = found.id;
     let mut items = Vec::new();
     let mut offset = 0;
     loop {
@@ -280,8 +351,6 @@ pub fn chapters(manga_id: &str, language: &str, nsfw: bool) -> Result<Vec<Chapte
             ("order[chapter]".to_string(), "asc".to_string()),
             ("limit".to_string(), FEED_PAGE.to_string()),
             ("offset".to_string(), offset.to_string()),
-            ("includeExternalUrl".to_string(), "0".to_string()),
-            ("includeEmptyPages".to_string(), "0".to_string()),
         ];
         parameters.extend(content_ratings(nsfw));
         let page = get::<FeedResponse>(&format!("/manga/{}/feed", manga_id), parameters)?;
@@ -292,7 +361,8 @@ pub fn chapters(manga_id: &str, language: &str, nsfw: bool) -> Result<Vec<Chapte
             break;
         }
     }
-    Ok(build_chapters(items))
+    let external = external_chapters(&items);
+    Ok(Listing { chapters: build_chapters(items), external, links: found.links, problem: None })
 }
 
 /// The image addresses of a chapter's pages, in order.
@@ -333,6 +403,28 @@ mod tests {
 
     fn numbers(chapters: &[Chapter]) -> Vec<&str> {
         chapters.iter().map(|c| c.label.as_str()).collect()
+    }
+
+    #[test]
+    fn official_links_put_the_next_chapter_first_and_skip_unsafe_addresses() {
+        let links = HashMap::from([
+            ("engtl".to_string(), "https://www.example.com/series".to_string()),
+            ("raw".to_string(), "file:///etc/passwd".to_string()),
+        ]);
+        let items = vec![
+            feed("a", Some("9"), 0, Some("https://plus.example.org/9")),
+            feed("b", Some("11"), 0, Some("https://plus.example.org/11")),
+            feed("c", Some("10"), 0, Some("https://plus.example.org/10")),
+        ];
+        let listing = Listing {
+            external: external_chapters(&items),
+            links: manga_links(Some(&links)),
+            chapters: build_chapters(items),
+            problem: None,
+        };
+        assert!(listing.chapters.is_empty());
+        let labels: Vec<String> = official_links(&listing, 9).into_iter().map(|l| l.label).collect();
+        assert_eq!(labels, ["Chapter 10 on plus.example.org", "Official English release on example.com"]);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::anilist_sync;
 use crate::utils::imageManager::HasDisplayableImage;
 use crate::utils::store::Storable;
 use crate::mal::network::fetch_favorited_anime;
@@ -584,6 +585,19 @@ pub struct MyListStatus {
 }
 
 impl MyListStatus {
+    /// Sets the score. An anime that isn't on the list yet is added as "watching", since
+    /// an entry without a status would be sent as a removal. False if nothing changes.
+    pub fn rate(&mut self, score: u8) -> bool {
+        if !status_is_known(self.status.clone()) {
+            if score == 0 {
+                return false;
+            }
+            self.status = "watching".into();
+        }
+        self.score = score;
+        true
+    }
+
     /// Applies one playback of `episode` to the list entry.
     ///
     /// `total` is 0 when the number of episodes is unknown.
@@ -916,6 +930,16 @@ impl Update for Anime {
         }
     }
 
+    fn mirror(&self) {
+        anilist_sync::push(anilist_sync::Change {
+            mal_id: self.id,
+            title: self.title.clone(),
+            status: self.my_list_status.status.clone(),
+            progress: self.my_list_status.num_episodes_watched,
+            score: self.my_list_status.score,
+        });
+    }
+
     fn pre_update(&mut self) {
         self.my_list_status.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(); 
     }
@@ -950,6 +974,18 @@ mod playback_tests {
     fn play(mut e: MyListStatus, ep: u32, end: bool, total: u32, finished: bool) -> (String, u32) {
         e.record_playback(ep, end, total, finished);
         (e.status, e.num_episodes_watched)
+    }
+
+    #[test]
+    fn rating_an_unlisted_anime_adds_it() {
+        let mut unlisted = entry("", 0);
+        assert!(!unlisted.rate(0));
+        assert!(unlisted.rate(8));
+        assert_eq!((unlisted.status.as_str(), unlisted.score), ("watching", 8));
+
+        let mut listed = entry("completed", 12);
+        assert!(listed.rate(0));
+        assert_eq!(listed.status, "completed");
     }
 
     #[test]

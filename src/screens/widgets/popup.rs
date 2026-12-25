@@ -1,3 +1,5 @@
+use super::cast::CastView;
+use crate::trailer;
 use std::{
     sync::{
         Arc, Mutex,
@@ -7,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    anilist_live::{self, Fetched, Recommendations},
     app::{Action, Event},
     config::{Config, navigation::NavDirection},
     mal::{
@@ -26,7 +29,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Color, Style, Stylize},
     symbols::{self, border},
-    text::Text,
+    text::{Line, Text},
     widgets::{
         Block, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
         Wrap,
@@ -67,6 +70,10 @@ pub struct AnimePopup {
     status_nav: Navigatable,
     image_manager: Arc<Mutex<ImageManager>>,
     focus: Focus,
+    // the character list, while it covers the popup
+    cast: Option<CastView>,
+    // the selected row while recommendations replace the synopsis
+    recommending: Option<usize>,
     background_transmitter: Sender<LocalEvent>,
     app_info: ExtraInfo,
     synopsis_scroll: u16,
@@ -100,6 +107,8 @@ impl AnimePopup {
             status_buttons: Vec::new(),
             buttons,
             focus: Focus::PlayButtons,
+            recommending: None,
+            cast: None,
             background_transmitter: tx,
             synopsis_scroll: 0,
             popup_area: None,
@@ -268,6 +277,8 @@ impl AnimePopup {
 
     pub fn set_anime(&mut self, anime_id: AnimeId) -> &Self {
         self.anime_id = anime_id;
+        self.recommending = None;
+        self.cast = None;
         let anime = match self.app_info.anime_store.get(&self.anime_id) {
             Some(anime) => {
                 self.untogglable = false;
@@ -317,7 +328,9 @@ impl AnimePopup {
                 anime.my_list_status.status = selection.to_lowercase().replace(" ", "_");
             }
             1 => {
-                anime.my_list_status.score = selection.parse().unwrap_or(0);
+                if !anime.my_list_status.rate(selection.parse().unwrap_or(0)) {
+                    return;
+                }
             }
             2 => {
                 anime.my_list_status.num_episodes_watched = selection.parse().unwrap_or(0);
@@ -343,6 +356,22 @@ impl AnimePopup {
 
     pub fn handle_keyboard(&mut self, key_event: KeyEvent) -> Option<Action> {
         let nav = &Config::global().navigation;
+
+        // all keys belong to the character list while it is open
+        if let Some(view) = &mut self.cast {
+            let total = match anilist_live::cast(self.anime_id) {
+                Fetched::Ready(list) => list.len(),
+                _ => 0,
+            };
+            if !view.handle_key(key_event, total) {
+                self.cast = None;
+            }
+            return None;
+        }
+        if key_event.code == KeyCode::Char('c') && !nav.is_close(&key_event.code) {
+            self.cast = Some(CastView::default());
+            return None;
+        }
 
         match self.focus {
             Focus::PlayButtons => {
@@ -445,6 +474,33 @@ impl AnimePopup {
                 }
             }
 
+            Focus::Synopsis if key_event.code == KeyCode::Char('r') && !nav.is_close(&key_event.code) => {
+                self.recommending = match self.recommending {
+                    Some(_) => None,
+                    None => Some(0),
+                };
+            }
+            Focus::Synopsis if self.recommending.is_some() => {
+                let row = self.recommending.unwrap_or(0);
+                let list = match anilist_live::recommendations(self.anime_id) {
+                    Recommendations::Ready(list) => list,
+                    _ => Vec::new(),
+                };
+                match nav.get_direction(&key_event.code) {
+                    NavDirection::Down => {
+                        self.recommending = Some((row + 1).min(list.len().saturating_sub(1)));
+                    }
+                    NavDirection::Up => self.recommending = Some(row.saturating_sub(1)),
+                    NavDirection::Right => self.focus = Focus::PlayButtons,
+                    NavDirection::Left => self.focus = Focus::StatusButtons,
+                    _ => {}
+                }
+                if nav.is_select(&key_event.code)
+                    && let Some(chosen) = list.get(row)
+                {
+                    return Some(Action::ShowRecommended(chosen.mal_id));
+                }
+            }
             Focus::Synopsis => match nav.get_direction(&key_event.code) {
                 NavDirection::Down => {
                     self.synopsis_scroll = min(
@@ -472,6 +528,10 @@ impl AnimePopup {
 
         if nav.is_close(&key_event.code) {
             self.close();
+        } else if key_event.code == KeyCode::Char('t')
+            && let Some(anime) = self.app_info.anime_store.get(&self.anime_id)
+        {
+            trailer::watch(anime.id, anime.title.clone());
         }
 
         None
@@ -481,6 +541,21 @@ impl AnimePopup {
         let p_area = self.popup_area?;
         let pos = Position::new(mouse_event.column, mouse_event.row);
         let is_click = matches!(mouse_event.kind, MouseEventKind::Down(_));
+
+        if let Some(view) = &mut self.cast {
+            let total = match anilist_live::cast(self.anime_id) {
+                Fetched::Ready(list) => list.len(),
+                _ => 0,
+            };
+            match mouse_event.kind {
+                MouseEventKind::ScrollDown => view.scroll(1, total),
+                MouseEventKind::ScrollUp => view.scroll(-1, total),
+                // a click outside goes back to the anime
+                MouseEventKind::Down(_) if !p_area.contains(pos) => self.cast = None,
+                _ => {}
+            }
+            return None;
+        }
 
         // the status buttons
         let dropdown = match self
@@ -508,6 +583,23 @@ impl AnimePopup {
             && s_area.contains(pos)
         {
             self.focus = Focus::Synopsis;
+            if is_click && mouse_event.row == s_area.y {
+                self.recommending = match self.recommending {
+                    Some(_) => None,
+                    None => Some(0),
+                };
+                return None;
+            }
+            if self.recommending.is_some() {
+                let code = match mouse_event.kind {
+                    MouseEventKind::ScrollUp => KeyCode::Up,
+                    MouseEventKind::ScrollDown => KeyCode::Down,
+                    // a click opens the selected one
+                    MouseEventKind::Down(_) => KeyCode::Enter,
+                    _ => return None,
+                };
+                return self.handle_keyboard(KeyEvent::new(code, crossterm::event::KeyModifiers::NONE));
+            }
             match mouse_event.kind {
                 MouseEventKind::ScrollUp => {
                     self.synopsis_scroll = self.synopsis_scroll.saturating_sub(1);
@@ -566,6 +658,13 @@ impl AnimePopup {
 
         // clear the space for the popup
         frame.render_widget(Clear, popup_area);
+
+        if let Some(view) = &self.cast {
+            for (portrait, area) in view.draw(frame, popup_area, &anilist_live::cast(anime.id)) {
+                ImageManager::render_image(&self.image_manager, &portrait, frame, area, true);
+            }
+            return;
+        }
 
         // craete the border arond the whole popup
         let block = Block::default()
@@ -702,7 +801,7 @@ impl AnimePopup {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_set(border::ROUNDED)
-                    .title("Synopsis")
+                    .title("Synopsis · r: recs · t: trailer · c: cast")
                     .style(Style::default().fg(if self.focus == Focus::Synopsis {
                         Config::global().theme.highlight
                     } else {
@@ -714,12 +813,48 @@ impl AnimePopup {
             .style(Style::default().fg(Config::global().theme.text))
             .scroll((self.synopsis_scroll, 0));
 
-        // Render the paragraph
-        frame.render_widget(synopsis_text, synopsis_area);
+        // Render the paragraph, or the recommendations in its place
+        if let Some(selected) = self.recommending {
+            let visible = synopsis_area.height.saturating_sub(2).max(1) as usize;
+            let lines: Vec<Line> = match anilist_live::recommendations(anime.id) {
+                Recommendations::Loading => vec![Line::from("Asking AniList…")],
+                Recommendations::Failed => vec![Line::from("Couldn't get recommendations from AniList")],
+                Recommendations::Ready(list) if list.is_empty() => {
+                    vec![Line::from("AniList has no recommendations for this one")]
+                }
+                Recommendations::Ready(list) => list
+                    .iter()
+                    .enumerate()
+                    .skip((selected + 1).saturating_sub(visible))
+                    .map(|(i, rec)| {
+                        if i == selected {
+                            Line::from(format!("▶ {}", rec.title)).fg(Config::global().theme.highlight)
+                        } else {
+                            Line::from(format!("  {}", rec.title))
+                        }
+                    })
+                    .collect(),
+            };
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_set(border::ROUNDED)
+                .title("Recommendations · r: synopsis")
+                .style(Style::default().fg(if self.focus == Focus::Synopsis {
+                    Config::global().theme.highlight
+                } else {
+                    Config::global().theme.primary
+                }));
+            let list = Paragraph::new(lines)
+                .style(Style::default().fg(Config::global().theme.text))
+                .block(block);
+            frame.render_widget(list, synopsis_area);
+        } else {
+            frame.render_widget(synopsis_text, synopsis_area);
+        }
 
         // FIXME: above this needs fixing
         // Create and render scrollbar if content is longer than visible area
-        if content_height > visible_height {
+        if content_height > visible_height && self.recommending.is_none() {
             let scrollbar = Scrollbar::default()
                 .orientation(ScrollbarOrientation::VerticalRight)
                 .begin_symbol(Some("↑"))
@@ -820,6 +955,11 @@ impl AnimePopup {
             .add_text_item("Rating", anime.rating.to_string())
             .add_row()
             .add_text_item("Status", anime.status.to_string())
+            .add_text_item(
+                "Next ep",
+                anilist_live::countdown(anime.id, &anime.status)
+                    .map_or_else(|| "-".to_string(), |(episode, when)| format!("{episode} {when}")),
+            )
             .add_text_item("Source", anime.source.to_string())
             .add_text_item("Id", anime.id.to_string())
             .render(

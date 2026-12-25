@@ -27,6 +27,8 @@ macro_rules! params {
 // pub const PROXY: &str = "http://localhost:1111/proxy?url=";
 pub const PROXY: &str = "";
 const MAX_RETRIES: u32 = 5;
+// fewer for covers: one thread downloads them all, so a dead one holds up the rest
+const IMAGE_ATTEMPTS: u32 = 2;
 const MAX_ERROR_BODY: usize = 2048;
 static AGENT: OnceLock<Agent> = OnceLock::new();
 fn get_agent() -> &'static Agent {
@@ -85,30 +87,33 @@ pub fn fetch_image(uri: String) -> Result<image::DynamicImage, String> {
     let agent = get_agent();
 
     match url.scheme() {
-        "http" | "https" => loop {
-            match agent.get(&format!("{}{}", PROXY, uri)).call() {
-                Ok(mut response) => {
-                    if !response.status().is_success() {
-                        return Err(http_error_message(&mut response));
+        "http" | "https" => {
+            for _ in 0..IMAGE_ATTEMPTS {
+                match agent.get(&format!("{}{}", PROXY, uri)).call() {
+                    Ok(mut response) => {
+                        if !response.status().is_success() {
+                            return Err(http_error_message(&mut response));
+                        }
+
+                        let mut reader = response.body_mut().as_reader();
+                        let mut buffer = Vec::new();
+                        reader.read_to_end(&mut buffer).map_err(|e| e.to_string())?;
+
+                        return image::load_from_memory(&buffer).map_err(|e| e.to_string());
                     }
+                    Err(e) => {
+                        let error_message = e.to_string().to_lowercase();
+                        let error_is_timeout =
+                            error_message.contains("timeout") || error_message.contains("timed out");
 
-                    let mut reader = response.body_mut().as_reader();
-                    let mut buffer = Vec::new();
-                    reader.read_to_end(&mut buffer).map_err(|e| e.to_string())?;
-
-                    return image::load_from_memory(&buffer).map_err(|e| e.to_string());
-                }
-                Err(e) => {
-                    let error_message = e.to_string().to_lowercase();
-                    let error_is_timeout =
-                        error_message.contains("timeout") || error_message.contains("timed out");
-
-                    if !error_is_timeout {
-                        return Err(format!("Request failed: {}", e));
+                        if !error_is_timeout {
+                            return Err(format!("Request failed: {}", e));
+                        }
                     }
                 }
             }
-        },
+            Err("The image download kept timing out".to_string())
+        }
         "file" => {
             let path = url
                 .to_file_path()
@@ -492,6 +497,9 @@ pub trait Fetchable: Sized {
 
 pub trait Update: Sized + database::Entryable{
     type Response: serde::de::DeserializeOwned + Debug + Send;
+
+    /// Repeats a change that was made to the list somewhere else too.
+    fn mirror(&self) {}
 
     fn get_method(&self) -> &'static str;
     fn get_headers(&self, token: String) -> Vec<(String, String)>;
