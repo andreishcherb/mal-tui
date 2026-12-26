@@ -26,6 +26,11 @@ const CAST: &str = "query ($id: Int) { Media(idMal: $id, type: ANIME) \
     japanese: voiceActors(language: JAPANESE) { id name { full } image { medium } } \
     english: voiceActors(language: ENGLISH) { id name { full } image { medium } } } } } }";
 
+const REVIEWS: &str = "query ($id: Int) { Media(idMal: $id, type: ANIME) \
+    { reviews(sort: RATING_DESC, perPage: 10) { nodes { score body(asHtml: false) user { name } } } } }";
+// MAL's own API has no reviews. Tenrai is a public, Jikan-compatible mirror
+const MAL_REVIEWS: &str = "https://api.tenrai.org/v1/anime";
+
 const KEEP: Duration = Duration::from_secs(30 * 60);
 // also how long a request that is still on its way, or failed, is left alone
 const RETRY: Duration = Duration::from_secs(5 * 60);
@@ -35,6 +40,24 @@ enum Key {
     Airing(usize),
     Recommended(usize),
     Cast(usize),
+    Reviews(usize, Source),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Source {
+    #[default]
+    Mal,
+    AniList,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Review {
+    pub author: String,
+    /// as the site gives it: out of 10 on MAL, out of 100 on AniList
+    pub score: u64,
+    pub text: String,
+    /// the whole review is marked as a spoiler (MAL)
+    pub spoiler: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +72,7 @@ enum Value {
     Airing(Option<(u32, i64)>),
     Recommended(Vec<Recommendation>),
     Cast(Vec<CastMember>),
+    Reviews(Vec<Review>),
 }
 
 /// A character or a voice actor.
@@ -118,6 +142,14 @@ pub fn start(app: mpsc::Sender<Event>) {
                     let answer = ask(RECOMMENDED, serde_json::json!({ "id": id }));
                     store(key, answer.and_then(parse_recommended).map(Value::Recommended));
                     app.send(Event::Rerender).ok();
+                } else if let Key::Reviews(id, source) = key {
+                    let answer = match source {
+                        Source::Mal => ask_mal_reviews(id).and_then(parse_mal_reviews),
+                        Source::AniList => ask(REVIEWS, serde_json::json!({ "id": id }))
+                            .and_then(parse_anilist_reviews),
+                    };
+                    store(key, answer.map(Value::Reviews));
+                    app.send(Event::Rerender).ok();
                 } else if let Key::Cast(id) = key {
                     let answer = ask(CAST, serde_json::json!({ "id": id }));
                     store(key, answer.and_then(parse_cast).map(Value::Cast));
@@ -174,6 +206,55 @@ pub(crate) fn ask(query: &str, variables: serde_json::Value) -> Option<serde_jso
         .into();
     let body = serde_json::json!({ "query": query, "variables": variables });
     agent.post(API).send_json(&body).ok()?.body_mut().read_json().ok()
+}
+
+fn ask_mal_reviews(mal_id: usize) -> Option<serde_json::Value> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
+        .into();
+    agent.get(format!("{MAL_REVIEWS}/{mal_id}/reviews")).call().ok()?.body_mut().read_json().ok()
+}
+
+fn parse_mal_reviews(answer: serde_json::Value) -> Option<Vec<Review>> {
+    let data = answer.get("data")?.as_array()?;
+    Some(
+        data.iter()
+            .filter_map(|r| {
+                Some(Review {
+                    author: r.pointer("/user/username")?.as_str()?.to_string(),
+                    score: r.get("score").and_then(|s| s.as_u64()).unwrap_or(0),
+                    text: r.get("review")?.as_str()?.to_string(),
+                    spoiler: r.get("is_spoiler").and_then(|s| s.as_bool()).unwrap_or(false),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn parse_anilist_reviews(answer: serde_json::Value) -> Option<Vec<Review>> {
+    let nodes = answer.pointer("/data/Media/reviews/nodes")?.as_array()?;
+    Some(
+        nodes
+            .iter()
+            .filter_map(|r| {
+                Some(Review {
+                    author: r.pointer("/user/name")?.as_str()?.to_string(),
+                    score: r.get("score").and_then(|s| s.as_u64()).unwrap_or(0),
+                    text: r.get("body")?.as_str()?.replace("<br>", "\n"),
+                    spoiler: false,
+                })
+            })
+            .collect(),
+    )
+}
+
+pub fn reviews(mal_id: usize, source: Source) -> Fetched<Vec<Review>> {
+    match lookup(Key::Reviews(mal_id, source)) {
+        (Some(Value::Reviews(list)), _) => Fetched::Ready(list),
+        (_, true) => Fetched::Failed,
+        _ => Fetched::Loading,
+    }
 }
 
 #[derive(Deserialize)]
@@ -312,6 +393,17 @@ mod tests {
         assert_eq!((cast[0].role.as_str(), cast[0].character.image.as_deref()), ("Main", None));
         assert_eq!(cast[0].japanese.as_ref().map(|p| p.name.as_str()), Some("B"));
         assert!(cast[0].english.is_none());
+    }
+
+    #[test]
+    fn reviews_are_read_from_both_sites() {
+        let mal = parse_mal_reviews(json!({"data":[
+            {"user":{"username":"a"},"score":8,"review":"Good","is_spoiler":true}]})).unwrap();
+        assert_eq!((mal[0].score, mal[0].spoiler), (8, true));
+        let anilist = parse_anilist_reviews(json!({"data":{"Media":{"reviews":{"nodes":[
+            {"user":{"name":"b"},"score":75,"body":"one<br>two"}]}}}})).unwrap();
+        assert_eq!(anilist[0].text, "one\ntwo");
+        assert_eq!(parse_mal_reviews(json!({"error":"down"})), None);
     }
 
     #[test]

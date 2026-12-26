@@ -45,6 +45,12 @@ pub fn resume_point(history: &[WatchHistory], anime_id: usize, episode: u32) -> 
     }
 }
 
+/// The episode after the last watched one. A total of 0 means MAL doesn't know it yet.
+pub fn next_episode(watched: u32, total: u32) -> u32 {
+    let next = watched + 1;
+    if total == 0 { next } else { next.min(total) }
+}
+
 /// "HH:MM:SS" in seconds, 0 if it isn't that.
 fn seconds(time: &str) -> u32 {
     let parts: Vec<u32> = time.split(':').filter_map(|p| p.parse().ok()).collect();
@@ -69,6 +75,13 @@ mod tests {
             percentage: 0,
             is_completed: done,
         }
+    }
+
+    #[test]
+    fn the_next_episode_stays_within_a_known_total() {
+        assert_eq!(next_episode(3, 12), 4);
+        assert_eq!(next_episode(12, 12), 12);
+        assert_eq!(next_episode(1100, 0), 1101);
     }
 
     #[test]

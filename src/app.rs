@@ -262,10 +262,7 @@ impl App {
         let anime = self.shared_info.anime_store.get(&anime_id)?;
 
         let next_episode = if episode == 0 {
-            std::cmp::min(
-                anime.my_list_status.num_episodes_watched + 1,
-                anime.num_episodes,
-            )
+            player::next_episode(anime.my_list_status.num_episodes_watched, anime.num_episodes)
         } else {
             episode
         };
@@ -324,8 +321,9 @@ impl App {
                     // no MAL account to update, but AniList may still be connected
                     crate::mal::network::Update::mirror(&*updated);
                 }
-                self.screen_manager.refresh();
+                // history first, so the screens refresh with it
                 self.log_watched_info(&updated, episode_details);
+                self.screen_manager.refresh();
             }
             Err(e) => {
                 self.screen_manager.show_error(e.to_string());

@@ -1,4 +1,5 @@
 use super::cast::CastView;
+use super::reviews::ReviewsView;
 use crate::trailer;
 use std::{
     sync::{
@@ -72,6 +73,7 @@ pub struct AnimePopup {
     focus: Focus,
     // the character list, while it covers the popup
     cast: Option<CastView>,
+    reviews: Option<ReviewsView>,
     // the selected row while recommendations replace the synopsis
     recommending: Option<usize>,
     background_transmitter: Sender<LocalEvent>,
@@ -109,6 +111,7 @@ impl AnimePopup {
             focus: Focus::PlayButtons,
             recommending: None,
             cast: None,
+            reviews: None,
             background_transmitter: tx,
             synopsis_scroll: 0,
             popup_area: None,
@@ -276,6 +279,7 @@ impl AnimePopup {
     }
 
     pub fn set_anime(&mut self, anime_id: AnimeId) -> &Self {
+        self.reviews = None;
         self.anime_id = anime_id;
         self.recommending = None;
         self.cast = None;
@@ -350,12 +354,19 @@ impl AnimePopup {
             .ok();
 
         self.set_play_button_episode(Some(
-            (anime.my_list_status.num_episodes_watched + 1).min(anime.num_episodes),
+            crate::player::next_episode(anime.my_list_status.num_episodes_watched, anime.num_episodes),
         ));
     }
 
     pub fn handle_keyboard(&mut self, key_event: KeyEvent) -> Option<Action> {
         let nav = &Config::global().navigation;
+
+        if let Some(view) = &mut self.reviews {
+            if !view.handle_key(key_event) {
+                self.reviews = None;
+            }
+            return None;
+        }
 
         // all keys belong to the character list while it is open
         if let Some(view) = &mut self.cast {
@@ -366,6 +377,10 @@ impl AnimePopup {
             if !view.handle_key(key_event, total) {
                 self.cast = None;
             }
+            return None;
+        }
+        if key_event.code == KeyCode::Char('v') && !nav.is_close(&key_event.code) {
+            self.reviews = Some(ReviewsView::default());
             return None;
         }
         if key_event.code == KeyCode::Char('c') && !nav.is_close(&key_event.code) {
@@ -542,6 +557,18 @@ impl AnimePopup {
         let pos = Position::new(mouse_event.column, mouse_event.row);
         let is_click = matches!(mouse_event.kind, MouseEventKind::Down(_));
 
+        if let Some(view) = &mut self.reviews {
+            let pos = Position::new(mouse_event.column, mouse_event.row);
+            match mouse_event.kind {
+                MouseEventKind::ScrollDown => view.scroll(3),
+                MouseEventKind::ScrollUp => view.scroll(-3),
+                MouseEventKind::Down(_) if self.popup_area.is_some_and(|a| !a.contains(pos)) => {
+                    self.reviews = None
+                }
+                _ => {}
+            }
+            return None;
+        }
         if let Some(view) = &mut self.cast {
             let total = match anilist_live::cast(self.anime_id) {
                 Fetched::Ready(list) => list.len(),
@@ -659,6 +686,10 @@ impl AnimePopup {
         // clear the space for the popup
         frame.render_widget(Clear, popup_area);
 
+        if let Some(view) = &mut self.reviews {
+            view.draw(frame, popup_area, anime.id, &self.app_info.app_sx);
+            return;
+        }
         if let Some(view) = &self.cast {
             for (portrait, area) in view.draw(frame, popup_area, &anilist_live::cast(anime.id)) {
                 ImageManager::render_image(&self.image_manager, &portrait, frame, area, true);
@@ -801,7 +832,7 @@ impl AnimePopup {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_set(border::ROUNDED)
-                    .title("Synopsis · r: recs · t: trailer · c: cast")
+                    .title("Synopsis · r: recs · t: trailer · c: cast · v: reviews")
                     .style(Style::default().fg(if self.focus == Focus::Synopsis {
                         Config::global().theme.highlight
                     } else {

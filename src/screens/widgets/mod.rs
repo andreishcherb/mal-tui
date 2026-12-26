@@ -1,4 +1,7 @@
 pub mod cast;
+pub mod reviews;
+pub mod review_html;
+pub mod review_media;
 pub mod button;
 pub mod animebox;
 pub mod navbar;

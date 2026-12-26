@@ -7,7 +7,7 @@ use crate::{mal::models::anime::Anime, player::video_player::VideoPlayer};
 use crate::config::Config;
 pub use self::video_player::PlayError;
 pub use self::video_player::PlayResult;
-pub use self::resume::{StartAt, resume_point};
+pub use self::resume::{StartAt, next_episode, resume_point};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

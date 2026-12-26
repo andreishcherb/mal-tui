@@ -65,6 +65,7 @@ mod login;
 mod info;
 mod list;
 mod related;
+mod resume;
 
 // this is a macro to define screens in a more structured way
 // it allows for screens to be implemented in a single place and work across the app
@@ -163,6 +164,7 @@ define_screens! {
     SEARCH => "Search" => search::SearchScreen,
     LIST => "List" => list::ListScreen,
     RELATED => "Related" => related::RelatedScreen,
+    RESUME => "Resume" => resume::ResumeScreen,
 
     // To add more::
     // SCREEN1 => "<structName>" => <module>::<structName>Screen,
@@ -220,6 +222,9 @@ pub trait Screen {
     // hook for screens that can be opened pre-loaded with a specific anime
     // (the Related screen builds its timeline from it). Default: ignore.
     fn build_related(&mut self, _anime: AnimeId) {}
+
+    // called after playback, for screens that show the watch history
+    fn reload(&mut self) {}
 }
 
 pub struct ScreenManager {
@@ -242,6 +247,7 @@ impl ScreenManager {
             // default screen is the launch screen
             navbar: navbar::NavBar::new()
                 .add_screen(OVERVIEW)
+                .add_screen(RESUME)
                 .add_screen(TOP)
                 .add_screen(SEASONS)
                 .add_screen(SEARCH)
@@ -310,6 +316,7 @@ impl ScreenManager {
 
     pub fn refresh(&mut self) {
         self.overlay.update_buttons();
+        self.current_screen.reload();
     }
 
     pub fn show_error(&mut self, error: String) {
